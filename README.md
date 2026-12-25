@@ -57,3 +57,7 @@ Ctrl+R 只重载 renderer、touch 文件不触发 remount）。注意：agent �
 ## 测试
 
 `node test.mjs` —— resolver / hash / shim 注入 / apply+fake stream+账本字段全断言。
+
+## 协议
+
+MIT + NO CLAUDE License (MITNC-1.0)——MIT 全文 + Claude/Anthropic 排除条款，见 [LICENSE](./LICENSE)。

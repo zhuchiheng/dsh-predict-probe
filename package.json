@@ -14,5 +14,6 @@
   },
   "engines": {
     "node": ">=22"
-  }
+  },
+  "license": "LicenseRef-MITNC-1.0"
 }
