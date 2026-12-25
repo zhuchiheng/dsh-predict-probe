@@ -1,8 +1,10 @@
 /* dsh-predict-probe: mounts OpenAI `prediction` (the c segment) onto DSH's
  * 'llm/stream' hook. wiring = inject into options; source = session-last-reply
  * (the reply this plugin streamed for the previous identical message set: the
- * expected text on retry/steering) or last-assistant (control arm); fallback =
- * shim.mjs. One JSONL ledger line per request, timings when the stream shows them.
+ * expected text on retry/steering), last-assistant (control arm), or
+ * prompt-reference (a non-redundant <ref>...</ref> block the user put in the
+ * prompt — the shape that actually buys speed); fallback = shim.mjs. One JSONL
+ * ledger line per request, timings when the stream shows them.
  *
  * Transport: pi-ai's buildParams is a whitelist and the dsh-llm-pi-ai adapter
  * rebuilds streamSimple options from profileOptions only, so neither forwards
@@ -15,7 +17,7 @@ import path from 'node:path'
 export const name = 'dsh-predict-probe'
 export const inject = ['llm']
 
-const DEFAULTS = { enabled: true, source: 'session-last-reply', maxChars: 8192, engineUrl: 'http://127.0.0.1:8099' }
+const DEFAULTS = { enabled: true, source: 'session-last-reply', maxChars: 8192, engineUrl: 'http://127.0.0.1:8099', refOpen: '<ref>', refClose: '</ref>' }
 
 // ---- self-contained prediction transport ------------------------------------
 // The OpenAI SDK builds its client per request and reads globalThis.fetch fresh
@@ -83,6 +85,29 @@ export function resolvePrediction(messages, cfg = { maxChars: 8192 }) {
   return null
 }
 
+// Non-redundant prediction source: an explicit reference block the USER put in the
+// prompt (default markers <ref>...</ref>). Unlike last-assistant — which just
+// duplicates a message already sitting in the history, so the e2e probe showed it
+// adds nothing (and can even hurt when the text appears twice) — this carries
+// material the drafter has NOT seen: the fresh-task + reference shape measured
+// +11.6pp acceptance / +30% pred/s (5/6 reps). Falls back to last-assistant when
+// the prompt carries no marker.
+export function resolvePromptReference(messages, cfg = { maxChars: 8192, refOpen: '<ref>', refClose: '</ref>' }) {
+  for (let i = (messages || []).length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m && m.role === 'user') {
+      const t = textOf(m)
+      const o = t.indexOf(cfg.refOpen)
+      if (o < 0) return null
+      const c = t.indexOf(cfg.refClose, o + cfg.refOpen.length)
+      if (c < 0) return null
+      const inner = t.slice(o + cfg.refOpen.length, c).trim()
+      return inner ? { text: inner.slice(0, cfg.maxChars), src: 'prompt-reference' } : null
+    }
+  }
+  return null
+}
+
 function chunkDeltaText(c) {
   if (!c) return ''
   if (typeof c.text === 'string') return c.text
@@ -133,18 +158,20 @@ export function apply(ctx, config = {}) {
     let pred = null
     let src = 'none'
     if (cfg.enabled && cfg.source !== 'off') {
-      if (cfg.source === 'last-assistant') {
-        const r = resolvePrediction(msgs, cfg)
-        if (r) {
-          pred = r.text
-          src = r.src
-        }
+      let r = null
+      if (cfg.source === 'prompt-reference') {
+        // non-redundant first: a reference block the user put in the prompt; fall
+        // back to last-assistant when the prompt carries no marker.
+        r = resolvePromptReference(msgs, cfg) || resolvePrediction(msgs, cfg)
+      } else if (cfg.source === 'last-assistant') {
+        r = resolvePrediction(msgs, cfg)
       } else {
         const t = prior.get(key)
-        if (t) {
-          pred = t.slice(0, cfg.maxChars)
-          src = 'session-last-reply'
-        }
+        if (t) r = { text: t.slice(0, cfg.maxChars), src: 'session-last-reply' }
+      }
+      if (r) {
+        pred = r.text
+        src = r.src
       }
     }
     // 请求对象可能已被 loop deepFreeze（README：监听器只读）；写入失败绝不能让本次运行挂掉，
