@@ -85,7 +85,11 @@ export function apply(ctx, config = {}) {
       return null
     }
   }
-  ctx.on('llm/stream', async (options, next) => {
+  // llm/stream 瀑布是**同步**契约：监听器必须直接返回 AsyncIterable。
+  // 一旦把函数标成 async，返回值就变成 Promise；下游拿 [Symbol.asyncIterator]
+  // 会立刻抛 `iter[Symbol.asyncIterator] is not a function` / `stream is not async iterable`。
+  // 故此处不能 async，所有 await 都挪进 generator 体内。
+  ctx.on('llm/stream', (options, next) => {
     const msgs = (options && options.messages) || []
     const key = hashMessages(msgs)
     let pred = null
@@ -105,16 +109,29 @@ export function apply(ctx, config = {}) {
         }
       }
     }
-    if (pred && !options.prediction) options.prediction = { type: 'content', content: pred }
+    // 请求对象可能已被 loop deepFreeze（README：监听器只读）；写入失败绝不能让本次运行挂掉，
+    // 记 src='frozen' 由账本暴露，此时该走 shim 后备。
+    let injected = false
+    if (pred && !options.prediction) {
+      try {
+        options.prediction = { type: 'content', content: pred }
+        injected = true
+      } catch {
+        /* frozen request: 不注入，账本留痕 */
+      }
+    }
     const rec = {
       ts: Date.now(),
-      src: pred ? src : 'none',
+      src: pred ? (injected ? src : 'frozen') : 'none',
       predChars: pred ? pred.length : 0,
       nMessages: msgs.length,
       model: (options && options.model) || null,
     }
-    const before = await draftDelta()
+    // 采样立刻发起、generator 内才 await 结果：既让监听器保持同步返回，
+    // 又不把这次本地 /metrics 往返排在模型请求前面。
+    const beforeP = draftDelta()
     async function* wrapped() {
+      const before = await beforeP
       let last = null
       let reply = ''
       for await (const chunk of next()) {

@@ -43,7 +43,12 @@ async function* fakeNext() {
 }
 const messages = [{ role: 'assistant', content: 'gold reply' }]
 const options = { messages, model: 'qwen4-unc' }
-const gen = await handler(options, fakeNext)
+// 契约：监听器必须**同步**返回 AsyncIterable。写成 `async (options, next) =>` 时返回值是
+// Promise，`await` 一下看不出来，但 DSH 里下游直接取 [Symbol.asyncIterator] 就会炸：
+// `iter[Symbol.asyncIterator] is not a function` / `stream is not async iterable`。
+const gen = handler(options, fakeNext)
+assert.ok(!(gen instanceof Promise), 'llm/stream listener must return an AsyncIterable, not a Promise')
+assert.strictEqual(typeof gen[Symbol.asyncIterator], 'function')
 let got = ''
 for await (const c of gen) if (typeof c.text === 'string') got += c.text
 assert.strictEqual(got, 'token')
