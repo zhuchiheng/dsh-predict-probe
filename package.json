@@ -1,0 +1,18 @@
+{
+  "name": "dsh-predict-probe",
+  "version": "0.1.0",
+  "description": "DSH probe plugin: inject OpenAI `prediction` at the llm/stream hook, ledger every request, plus a fallback proxy shim (wiring-source-fallback)",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

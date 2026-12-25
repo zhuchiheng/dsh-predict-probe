@@ -1,0 +1,5 @@
+# dsh bundle layer: mount the prediction probe plugin (index.js via the
+# package root export; nothing else imports the root).
+- insert:
+    - id: dsh-predict-probe
+      name: 'dsh-predict-probe'
