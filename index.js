@@ -2,7 +2,13 @@
  * 'llm/stream' hook. wiring = inject into options; source = session-last-reply
  * (the reply this plugin streamed for the previous identical message set: the
  * expected text on retry/steering) or last-assistant (control arm); fallback =
- * shim.mjs. One JSONL ledger line per request, timings when the stream shows them. */
+ * shim.mjs. One JSONL ledger line per request, timings when the stream shows them.
+ *
+ * Transport: pi-ai's buildParams is a whitelist and the dsh-llm-pi-ai adapter
+ * rebuilds streamSimple options from profileOptions only, so neither forwards
+ * options.prediction, and DSH exposes no body-level hook past buildParams. The
+ * plugin therefore carries `prediction` by wrapping globalThis.fetch (see
+ * installPredictionFetch below) — fully self-contained, no edit to pi-ai/DSH core. */
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -10,6 +16,37 @@ export const name = 'dsh-predict-probe'
 export const inject = ['llm']
 
 const DEFAULTS = { enabled: true, source: 'session-last-reply', maxChars: 8192, engineUrl: 'http://127.0.0.1:8099' }
+
+// ---- self-contained prediction transport ------------------------------------
+// The OpenAI SDK builds its client per request and reads globalThis.fetch fresh
+// each time (client.js:149 `this.fetch = options.fetch ?? Shims.getDefaultFetch()`;
+// pi-ai passes no custom fetch), so ONE global wrapper is both identity-proof
+// (no two-copies-of-openai problem) and timing-proof. State lives on globalThis so
+// a cache-busting plugin reload reuses the same slot instead of stacking wrappers.
+const TP = (globalThis.__dshPredictProbe ??= { pending: null, wrapped: false })
+
+function installPredictionFetch() {
+  if (TP.wrapped || typeof globalThis.fetch !== 'function') return
+  TP.wrapped = true
+  const origFetch = globalThis.fetch
+  globalThis.fetch = function (input, init) {
+    try {
+      const body = init && init.body
+      // Only chat-completions bodies carry `messages`; the plugin's own /metrics
+      // probe (no body) and any other fetch pass through untouched.
+      if (TP.pending && typeof body === 'string' && body.includes('"messages"')) {
+        const parsed = JSON.parse(body)
+        if (parsed && !parsed.prediction) {
+          init = { ...init, body: JSON.stringify({ ...parsed, prediction: TP.pending }) }
+          try { fs.appendFileSync('E:/software/dsh-predict-probe/inject.log', JSON.stringify({ ts: Date.now(), predChars: (TP.pending.content || '').length }) + '\n') } catch {}
+        }
+      }
+    } catch {
+      /* non-JSON body or parse hiccup: send it unchanged */
+    }
+    return origFetch.call(this, input, init)
+  }
+}
 
 export function textOf(msg) {
   if (!msg) return ''
@@ -68,6 +105,7 @@ function extractTimings(c) {
 
 export function apply(ctx, config = {}) {
   const cfg = { ...DEFAULTS, ...config }
+  installPredictionFetch()
   const ledgerPath = cfg.ledgerPath || path.join(import.meta.dirname, 'ledger.jsonl')
   const prior = new Map()
   // Per-request draft counters: /metrics carries process-level draft_tokens_total /
@@ -112,6 +150,10 @@ export function apply(ctx, config = {}) {
     // 请求对象可能已被 loop deepFreeze（README：监听器只读）；写入失败绝不能让本次运行挂掉，
     // 记 src='frozen' 由账本暴露，此时该走 shim 后备。
     let injected = false
+    // The fetch wrapper (installPredictionFetch) is the ACTIVE carrier; options.prediction
+    // is kept too so a future pi-ai that forwards it needs no plugin change. Single-stream
+    // A/B: a no-pred request nulls the slot so it never reuses a stale prediction.
+    TP.pending = pred ? { type: 'content', content: pred } : null
     if (pred && !options.prediction) {
       try {
         options.prediction = { type: 'content', content: pred }
@@ -122,7 +164,8 @@ export function apply(ctx, config = {}) {
     }
     const rec = {
       ts: Date.now(),
-      src: pred ? (injected ? src : 'frozen') : 'none',
+      src: pred ? src : 'none',
+      carrier: injected ? 'options' : (TP.pending ? 'fetch' : 'none'),
       predChars: pred ? pred.length : 0,
       nMessages: msgs.length,
       model: (options && options.model) || null,

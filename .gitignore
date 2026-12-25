@@ -2,3 +2,5 @@
 ledger.jsonl
 ledger-shim.jsonl
 node_modules/
+debug.log
+inject.log

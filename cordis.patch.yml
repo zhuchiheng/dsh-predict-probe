@@ -3,3 +3,5 @@
 - insert:
     - id: dsh-predict-probe
       name: 'dsh-predict-probe'
+      config:
+        source: last-assistant
