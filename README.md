@@ -10,8 +10,14 @@ DSH 模型调用钩子 = `'llm/stream'` waterfall（`this: LlmRuntime, options: 
 塞 `{"type":"content","content":<期望文本>}`（引擎 oai.cpp:2870-2891 读的就是这个形状）。
 注册 idiom 抄 modlens（`dsh/index.js:1180` 的 `ctx.on('agent/pre-step', ...)` 同族）。
 
-**未验证项**：extra key 能否穿过 pi-ai 序列化到 HTTP body。本插件的第一跑就是验证它：
-跑通 + 账本有 `src != none` 的行 = 接线通；若账本全 `none` 而源存在 = passthrough 断 → 走后备。
+**传输（§364 已验证）**：`options.prediction` 穿不过 pi-ai——适配器
+`dsh-llm-pi-ai/lib/index.js:881-888` 调 `streamSimple` 不展开 options，且 pi-ai `buildParams`
+（`openai-completions.js:512-613`）是纯白名单。故插件**另包 `globalThis.fetch`** 作主动载体：
+`installPredictionFetch()` 仅当有待注入 prediction 且 body 含 `"messages"` 时把它并进 chat-completions
+body。OpenAI SDK 每请求重读全局 fetch（`client.js:149`），单一全局包装器同时免疫双拷贝与时序问题；
+状态存 `globalThis.__dshPredictProbe`，重载不叠 wrapper。账本 `carrier` 字段记载体：
+`fetch`（包装器，现役）/ `options`（未来 pi-ai 若透传）/ `none`。agent 上下文里请求对象被
+deepFreeze，`options.prediction=` 会抛，所以载体落在 fetch 而非 options——这正是包装器的意义。
 
 ## 2. 源（index.js 的 source 策略）
 
@@ -22,7 +28,7 @@ DSH 模型调用钩子 = `'llm/stream'` waterfall（`this: LlmRuntime, options: 
   （a 段已索引）⇒ 预期增益 ≈ 0；用来量冗余惩罚与验证管道通不通。
 - `off`：只记账不注入（纯基线）。
 
-账本 `ledger.jsonl` 每请求一行：`ts / src / predChars / nMessages / model` +
+账本 `ledger.jsonl` 每请求一行：`ts / src / carrier / predChars / nMessages / model` +
 流尾 timings（实测 2026-12-25：流式末 chunk 带**顶层 `timings`** =
 `predicted_n / predicted_ms / predicted_per_second / ttft_ms / total_ms / prompt_n / cache_n …`，
 **没有** draft 字段）+ **每请求接受量** `draftProposed / draftAccepted`
@@ -43,8 +49,10 @@ passthrough 断时的路：body-owning proxy（默认 8097 → 8099）。proxy �
 4. 判据：处理组 ≥ +5% 接受量 = DSH 吃到 ③；≈ 0 = DSH 的 ③ 份额薄（源都在 history 里），
    20% 归 Continue 那类 edit/tab 客户端。
 
-配置入口：profiles/web/cordis.patch.yml 的 insert 条目 config
-（`enabled / source / maxChars / ledgerPath`）；改完 reload GUI。
+配置入口：活动 profile（desktop 应用 = `profiles/desktop`，**非 web**）的 cordis.patch.yml 覆写条目
+config（`enabled / source / maxChars / ledgerPath`）；改完**重启 DSH 应用**（host 启动时建 fiber 树，
+Ctrl+R 只重载 renderer、touch 文件不触发 remount）。注意：agent 前向流每轮消息集必新
+⇒ `session-last-reply` 恒 `src=none`；要每发必中用 `source: last-assistant`。
 
 ## 测试
 
